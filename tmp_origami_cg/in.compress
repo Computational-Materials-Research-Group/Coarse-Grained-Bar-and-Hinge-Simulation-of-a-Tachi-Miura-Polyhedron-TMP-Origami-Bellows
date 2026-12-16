@@ -1,0 +1,59 @@
+# in.compress - quasi-static axial compression of a bar-and-hinge origami model
+# (for a TMP stack: axis = z, the bellows/height direction)
+# usage: lmp -in in.compress -var data tmp.data -var strain 0.5 -var nstep 50
+variable    data   index model.data
+variable    strain index 0.5          # final engineering strain along z
+variable    nstep  index 50           # number of quasi-static increments
+
+units       lj
+atom_style  molecular
+boundary    f f f
+bond_style  harmonic                  # bars: panel stretching/shear (stiff)
+dihedral_style quadratic              # hinges: E = K (phi - phi0)^2, per-hinge rest angle
+# self-contact between panels at large compression (TMP flat-folds): soft repulsion,
+# bonded neighbours excluded. Set cutoff ~ panel thickness; increase A if panels pass through.
+pair_style  soft 0.05
+read_data   ${data}
+pair_coeff  * * 0.0                   # contact off by default: set A > 0 (e.g. 50) to switch on
+special_bonds lj/coul 0 0 0
+comm_modify cutoff 4.0
+
+# loading platens: bottom and top layers of vertices
+variable    zlo equal bound(all,zmin)
+variable    zhi equal bound(all,zmax)
+variable    tol equal 1e-6
+variable    zlo0 equal ${zlo}
+variable    zhi0 equal ${zhi}
+region      rbot block INF INF INF INF INF $(v_zlo0+v_tol)
+region      rtop block INF INF INF INF $(v_zhi0-v_tol) INF
+group       bot region rbot
+group       top region rtop
+variable    H0 equal ${zhi0}-${zlo0}
+variable    dz equal ${strain}*${H0}/${nstep}
+
+# boundary conditions: platens hold z; atom 1 pinned (removes rigid translation).
+# If the model can still spin about z, also fix x or y of a second bottom vertex.
+fix         fbot bot setforce NULL NULL 0.0
+fix         ftop top setforce NULL NULL 0.0
+group       anchor id 1
+fix         fpin anchor setforce 0.0 0.0 0.0
+
+compute     pe all pe
+variable    Fz equal f_ftop[3]        # summed z force of the model on the top platen (positive = it pushes back against compression)
+variable    eps equal (${H0}-(bound(all,zmax)-bound(all,zmin)))/${H0}
+variable    Wx equal bound(all,xmax)-bound(all,xmin)
+variable    By equal bound(all,ymax)-bound(all,ymin)
+thermo_style custom step pe v_eps v_Fz v_Wx v_By
+thermo_modify norm no
+min_style   cg
+
+print "step eps Fz energy width_x breadth_y" file compress.txt screen no
+label       loop
+variable    i loop ${nstep}
+  displace_atoms top move 0 0 -${dz}
+  minimize  0 1e-10 20000 200000
+  run 0
+  print "$i ${eps} ${Fz} $(c_pe) ${Wx} ${By}" append compress.txt screen no
+  write_dump all custom dump.compress id x y z modify append yes
+next        i
+jump        SELF loop
